@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">LibreMoy</string>
+    <string name="notification_listener_label">LibreMoy Smart Notifications</string>
+</resources>

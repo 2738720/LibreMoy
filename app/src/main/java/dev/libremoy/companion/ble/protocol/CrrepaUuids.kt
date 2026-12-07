@@ -1,0 +1,33 @@
+package dev.libremoy.companion.ble.protocol
+
+import java.util.UUID
+
+object CrrepaUuids {
+    val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    // Primary MoYoung / Da Fit Service
+    val SERVICE_MOYOUNG: UUID = UUID.fromString("0000feea-0000-1000-8000-00805f9b34fb")
+    val CHAR_STEPS_NOTIFY: UUID = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
+    val CHAR_CMD_WRITE: UUID = UUID.fromString("0000fee2-0000-1000-8000-00805f9b34fb")
+    val CHAR_CMD_NOTIFY: UUID = UUID.fromString("0000fee3-0000-1000-8000-00805f9b34fb")
+    val CHAR_FILE_CTRL: UUID = UUID.fromString("0000fee5-0000-1000-8000-00805f9b34fb")
+    val CHAR_FILE_DATA: UUID = UUID.fromString("0000fee6-0000-1000-8000-00805f9b34fb")
+    val CHAR_VOICE_1: UUID = UUID.fromString("0000fee7-0000-1000-8000-00805f9b34fb")
+    val CHAR_VOICE_2: UUID = UUID.fromString("0000fee8-0000-1000-8000-00805f9b34fb")
+
+    // Standard Bluetooth SIG Services
+    val SERVICE_DEVICE_INFO: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+    val CHAR_FIRMWARE_REV: UUID = UUID.fromString("00002a28-0000-1000-8000-00805f9b34fb")
+    val CHAR_MANUFACTURER: UUID = UUID.fromString("00002a29-0000-1000-8000-00805f9b34fb")
+    val CHAR_MODEL_NUM: UUID = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
+
+    val SERVICE_BATTERY: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+    val CHAR_BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+
+    val SERVICE_HEART_RATE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
+    val CHAR_HEART_RATE_MEASUREMENT: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
+
+    // Secondary Sensor Service
+    val SERVICE_CUSTOM_3802: UUID = UUID.fromString("00003802-0000-1000-8000-00805f9b34fb")
+    val CHAR_CUSTOM_4A02: UUID = UUID.fromString("00004a02-0000-1000-8000-00805f9b34fb")
+}
