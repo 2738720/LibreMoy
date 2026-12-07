@@ -313,6 +313,7 @@ class CrrepaBleManager @Inject constructor(
 
     fun connect(address: String, deviceName: String? = null) {
         stopScan()
+        _scannedDevices.value = emptyList()
         reconnectJob?.cancel()
         userInitiatedDisconnect = false
         targetAddress = address
@@ -379,6 +380,8 @@ class CrrepaBleManager @Inject constructor(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                stopScan()
+                _scannedDevices.value = emptyList()
                 _connectionState.value = BleConnectionState.DISCOVERING_SERVICES
                 gatt.requestMtu(247)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -540,6 +543,22 @@ class CrrepaBleManager @Inject constructor(
 
     fun sendCommandAsync(packet: ByteArray, note: String = "") {
         scope.launch { sendCommand(packet, note) }
+    }
+
+    fun sendWatchMessage(title: String, body: String, appType: Int = 1) {
+        val pkt = CrrepaProtocolCodec.buildNotification(
+            appType = appType,
+            title = title,
+            body = body,
+            maxBodyBytes = _capabilities.value.maxMessageBytes,
+            mtu = negotiatedMtu
+        )
+        sendCommandAsync(pkt, "Alert: $title")
+    }
+
+    fun logAppEvent(tag: String, message: String) {
+        val entry = BlePacketLog(direction = "SYS", uuidShort = tag, hex = message, note = "")
+        _packetLogs.value = (listOf(entry) + _packetLogs.value).take(200)
     }
 
     // --- Watch Face Studio Upload ---

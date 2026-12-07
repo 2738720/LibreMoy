@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import dev.libremoy.companion.data.local.entity.AlarmEntity
 import dev.libremoy.companion.data.local.entity.AppNotificationRuleEntity
 import dev.libremoy.companion.data.local.entity.BatteryLogEntity
@@ -11,8 +12,10 @@ import dev.libremoy.companion.data.local.entity.BloodPressureEntity
 import dev.libremoy.companion.data.local.entity.BodyTempEntity
 import dev.libremoy.companion.data.local.entity.DailyStepsEntity
 import dev.libremoy.companion.data.local.entity.HeartRateEntity
+import dev.libremoy.companion.data.local.entity.LocationPinEntity
 import dev.libremoy.companion.data.local.entity.SleepRecordEntity
 import dev.libremoy.companion.data.local.entity.SpO2Entity
+import dev.libremoy.companion.data.local.entity.VoiceRecordingEntity
 import dev.libremoy.companion.data.local.entity.WorkoutEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -33,7 +36,7 @@ interface HealthDao {
     suspend fun insertHeartRate(entity: HeartRateEntity)
 
     @Query("SELECT * FROM heart_rate ORDER BY timestampMs DESC LIMIT :limit")
-    fun observeRecentHeartRate(limit: Int = 100): Flow<List<HeartRateEntity>>
+    fun observeRecentHeartRate(limit: Int = 500): Flow<List<HeartRateEntity>>
 
     @Query("SELECT * FROM heart_rate ORDER BY timestampMs DESC")
     suspend fun getAllHeartRate(): List<HeartRateEntity>
@@ -114,4 +117,30 @@ interface HealthDao {
 
     @Query("DELETE FROM alarm_entries WHERE id = :id")
     suspend fun deleteAlarm(id: Int)
+
+    // Voice Recordings
+    @Insert
+    suspend fun insertVoiceRecording(rec: VoiceRecordingEntity): Long
+
+    @Update
+    suspend fun updateVoiceRecording(rec: VoiceRecordingEntity)
+
+    @Query("SELECT * FROM voice_recordings ORDER BY createdAtMs DESC")
+    fun observeVoiceRecordings(): Flow<List<VoiceRecordingEntity>>
+
+    @Query("SELECT * FROM voice_recordings WHERE id = :id LIMIT 1")
+    suspend fun getVoiceRecording(id: Long): VoiceRecordingEntity?
+
+    @Query("DELETE FROM voice_recordings WHERE id = :id")
+    suspend fun deleteVoiceRecording(id: Long)
+
+    // Location Pins
+    @Insert
+    suspend fun insertLocationPin(pin: LocationPinEntity): Long
+
+    @Query("SELECT * FROM location_pins ORDER BY timestampMs DESC LIMIT 50")
+    fun observeLocationPins(): Flow<List<LocationPinEntity>>
+
+    @Query("DELETE FROM location_pins WHERE id = :id")
+    suspend fun deleteLocationPin(id: Long)
 }

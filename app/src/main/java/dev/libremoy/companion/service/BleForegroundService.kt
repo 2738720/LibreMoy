@@ -1,11 +1,13 @@
 package dev.libremoy.companion.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -14,10 +16,11 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
 import dev.libremoy.companion.LibreMoyApp
 import dev.libremoy.companion.MainActivity
-import dev.libremoy.companion.R
 import dev.libremoy.companion.ble.BleConnectionState
 import dev.libremoy.companion.ble.CrrepaBleManager
 import dev.libremoy.companion.ble.WatchEvent
@@ -30,6 +33,7 @@ import dev.libremoy.companion.data.local.entity.HeartRateEntity
 import dev.libremoy.companion.data.local.entity.SleepRecordEntity
 import dev.libremoy.companion.data.local.entity.SpO2Entity
 import dev.libremoy.companion.data.prefs.AppPreferences
+import dev.libremoy.companion.data.prefs.WatchMacroAction
 import dev.libremoy.companion.data.remote.OpenMeteoClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +52,7 @@ class BleForegroundService : Service() {
     @Inject lateinit var prefs: AppPreferences
     @Inject lateinit var openMeteoClient: OpenMeteoClient
     @Inject lateinit var macroExecutor: WatchMacroExecutor
+    @Inject lateinit var audioManager: BackgroundAudioManager
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var findPhonePlayer: MediaPlayer? = null
@@ -57,15 +62,22 @@ class BleForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForegroundCompat()
-        observeConnectionForNotification()
+        instance = this
+        startForegroundCompat(includeMic = false)
+        observeConnectionAndAudioForNotification()
         observeWatchEvents()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_FIND_PHONE) {
-            stopFindPhoneRing()
-            return START_STICKY
+        when (intent?.action) {
+            ACTION_STOP_FIND_PHONE -> {
+                stopFindPhoneRing()
+                return START_STICKY
+            }
+            ACTION_STOP_RECORDING -> {
+                audioManager.stopLectureRecording()
+                return START_STICKY
+            }
         }
         val mac = prefs.pairedMac
         if (!mac.isNullOrBlank() && bleManager.connectionState.value == BleConnectionState.DISCONNECTED) {
@@ -74,22 +86,36 @@ class BleForegroundService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundCompat() {
-        val notif = buildStatusNotification(BleConnectionState.DISCONNECTED, null)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID_STATUS, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+    fun startForegroundCompat(includeMic: Boolean) {
+        val notif = buildStatusNotification(
+            bleManager.connectionState.value,
+            bleManager.batteryPercent.value,
+            audioManager.state.value
+        )
+        val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (includeMic && hasMicPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         } else {
-            startForeground(NOTIF_ID_STATUS, notif)
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIF_ID_STATUS, notif, fgType)
         }
     }
 
-    private fun observeConnectionForNotification() {
+    private fun observeConnectionAndAudioForNotification() {
         scope.launch {
-            combine(bleManager.connectionState, bleManager.batteryPercent) { state, bat ->
-                state to bat
-            }.collect { (state, bat) ->
+            combine(bleManager.connectionState, bleManager.batteryPercent, audioManager.state) { state, bat, audio ->
+                Triple(state, bat, audio)
+            }.collect { (state, bat, audio) ->
                 val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIF_ID_STATUS, buildStatusNotification(state, bat))
+                nm.notify(NOTIF_ID_STATUS, buildStatusNotification(state, bat, audio))
             }
         }
     }
@@ -154,7 +180,7 @@ class BleForegroundService : Service() {
                     }
                     is WatchEvent.FindPhone -> {
                         if (event.active) {
-                            if (prefs.macroFindPhone.id != "none") {
+                            if (prefs.macroFindPhone != WatchMacroAction.NONE) {
                                 macroExecutor.executeMacro(prefs.macroFindPhone)
                             } else {
                                 startFindPhoneRing()
@@ -168,7 +194,7 @@ class BleForegroundService : Service() {
                     is WatchEvent.PhoneOperation -> macroExecutor.executePhoneOp(event.op)
                     is WatchEvent.AiAgentEvent -> {
                         if (event.subCmd == 1 || event.subCmd == 6) {
-                            macroExecutor.executeMacro(dev.libremoy.companion.data.prefs.WatchMacroAction.GEMINI_VOICE)
+                            macroExecutor.executeMacro(WatchMacroAction.GEMINI_VOICE)
                         }
                     }
                     is WatchEvent.UnexpectedDisconnect -> {
@@ -247,15 +273,20 @@ class BleForegroundService : Service() {
         )
     }
 
-    private fun buildStatusNotification(state: BleConnectionState, battery: Int?): Notification {
-        val statusText = when (state) {
-            BleConnectionState.READY -> {
+    private fun buildStatusNotification(
+        state: BleConnectionState,
+        battery: Int?,
+        audioState: AudioCaptureState
+    ): Notification {
+        val statusText = when {
+            audioState.mode != AudioCaptureMode.IDLE -> audioState.statusText
+            state == BleConnectionState.READY -> {
                 val batStr = battery?.let { " | Battery $it%" } ?: ""
                 "Connected to ${prefs.pairedName ?: prefs.pairedMac ?: "Watch"}$batStr"
             }
-            BleConnectionState.CONNECTING, BleConnectionState.DISCOVERING_SERVICES -> "Connecting to watch..."
-            BleConnectionState.SCANNING -> "Scanning for watch..."
-            BleConnectionState.DISCONNECTED -> "Disconnected"
+            state == BleConnectionState.CONNECTING || state == BleConnectionState.DISCOVERING_SERVICES -> "Connecting to watch..."
+            state == BleConnectionState.SCANNING -> "Scanning for watch..."
+            else -> "Disconnected"
         }
         val pi = PendingIntent.getActivity(
             this,
@@ -263,16 +294,30 @@ class BleForegroundService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, LibreMoyApp.CHANNEL_BLE_STATUS)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+        val builder = NotificationCompat.Builder(this, LibreMoyApp.CHANNEL_BLE_STATUS)
+            .setSmallIcon(
+                if (audioState.mode != AudioCaptureMode.IDLE) android.R.drawable.ic_btn_speak_now
+                else android.R.drawable.stat_sys_data_bluetooth
+            )
             .setContentTitle("LibreMoy")
             .setContentText(statusText)
             .setContentIntent(pi)
             .setOngoing(true)
-            .build()
+
+        if (audioState.mode == AudioCaptureMode.LECTURE_RECORDING) {
+            val stopPi = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, BleForegroundService::class.java).setAction(ACTION_STOP_RECORDING),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Stop", stopPi)
+        }
+        return builder.build()
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         stopFindPhoneRing()
         scope.cancel()
         super.onDestroy()
@@ -282,6 +327,10 @@ class BleForegroundService : Service() {
         private const val NOTIF_ID_STATUS = 1001
         private const val NOTIF_ID_ALERT = 1002
         const val ACTION_STOP_FIND_PHONE = "dev.libremoy.companion.STOP_FIND_PHONE"
+        const val ACTION_STOP_RECORDING = "dev.libremoy.companion.STOP_RECORDING"
+
+        @Volatile
+        private var instance: BleForegroundService? = null
 
         fun start(context: Context) {
             val intent = Intent(context, BleForegroundService::class.java)
@@ -290,6 +339,19 @@ class BleForegroundService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun promoteMicrophoneForeground(context: Context) {
+            val svc = instance
+            if (svc != null) {
+                svc.startForegroundCompat(includeMic = true)
+            } else {
+                start(context)
+            }
+        }
+
+        fun restoreDeviceForeground(context: Context) {
+            instance?.startForegroundCompat(includeMic = false)
         }
     }
 }

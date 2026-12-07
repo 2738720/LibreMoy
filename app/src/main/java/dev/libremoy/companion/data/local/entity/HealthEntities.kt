@@ -86,5 +86,29 @@ data class AlarmEntity(
     val enabled: Boolean,
     val hour: Int,
     val minute: Int,
-    val repeatMask: Int = 127
+    val repeatMask: Int = 127,
+    val label: String = ""
+)
+
+@Entity(tableName = "voice_recordings")
+data class VoiceRecordingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val filePath: String,
+    val createdAtMs: Long,
+    val durationSec: Int,
+    val watchSummary: String = "",
+    val studyNotes: String = "",
+    val transcript: String = "",
+    val aiStatus: String = "NONE", // NONE, PENDING, DONE, ERROR
+    val aiError: String = ""
+)
+
+@Entity(tableName = "location_pins")
+data class LocationPinEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val note: String = ""
 )

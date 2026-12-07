@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import dev.libremoy.companion.data.local.entity.AppNotificationRuleEntity
+import dev.libremoy.companion.viewmodel.InstalledAppEntry
 import dev.libremoy.companion.viewmodel.MainViewModel
 
 @Composable
@@ -51,15 +52,19 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val ruleMap = remember(rules) { rules.associateBy { it.packageName } }
 
     var searchQuery by remember { mutableStateOf("") }
+    var showSystemApps by remember { mutableStateOf(vm.prefs.showSystemApps) }
     var navRelay by remember { mutableStateOf(vm.prefs.navRelayEnabled) }
     var geminiBatch by remember { mutableStateOf(vm.prefs.geminiBatchEnabled) }
     var batchSec by remember { mutableFloatStateOf(vm.prefs.geminiBatchWindowSec.toFloat()) }
-    var editingApp by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var editingApp by remember { mutableStateOf<InstalledAppEntry?>(null) }
 
-    val filteredApps = remember(installedApps, searchQuery) {
-        if (searchQuery.isBlank()) installedApps
-        else installedApps.filter {
-            it.second.contains(searchQuery, ignoreCase = true) || it.first.contains(searchQuery, ignoreCase = true)
+    val filteredApps = remember(installedApps, searchQuery, showSystemApps) {
+        installedApps.filter { app ->
+            val systemOk = showSystemApps || !app.isSystemApp
+            val queryOk = searchQuery.isBlank() ||
+                app.label.contains(searchQuery, ignoreCase = true) ||
+                app.packageName.contains(searchQuery, ignoreCase = true)
+            systemOk && queryOk
         }
     }
 
@@ -126,6 +131,17 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                             steps = 4
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Show system apps", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = showSystemApps, onCheckedChange = {
+                            showSystemApps = it
+                            vm.prefs.showSystemApps = it
+                        })
+                    }
                 }
             }
         }
@@ -134,14 +150,14 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Search installed apps") },
+                label = { Text("Search installed apps (${filteredApps.size})") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
-        items(filteredApps, key = { it.first }) { (pkg, label) ->
-            val rule = ruleMap[pkg]
+        items(filteredApps, key = { it.packageName }) { app ->
+            val rule = ruleMap[app.packageName]
             val enabled = rule?.enabled == true
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -154,18 +170,18 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(label, style = MaterialTheme.typography.bodyMedium)
-                        Text(pkg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                        Text(app.packageName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton(onClick = { editingApp = pkg to label }) {
+                    TextButton(onClick = { editingApp = app }) {
                         Text("Filters")
                     }
                     Switch(
                         checked = enabled,
                         onCheckedChange = {
                             vm.toggleAppNotification(
-                                pkg,
-                                label,
+                                app.packageName,
+                                app.label,
                                 it,
                                 rule?.keywordWhitelist.orEmpty(),
                                 rule?.keywordBlacklist.orEmpty()
@@ -177,13 +193,13 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    editingApp?.let { (pkg, label) ->
-        val existing: AppNotificationRuleEntity? = ruleMap[pkg]
-        var whitelist by remember(pkg) { mutableStateOf(existing?.keywordWhitelist.orEmpty()) }
-        var blacklist by remember(pkg) { mutableStateOf(existing?.keywordBlacklist.orEmpty()) }
+    editingApp?.let { app ->
+        val existing: AppNotificationRuleEntity? = ruleMap[app.packageName]
+        var whitelist by remember(app.packageName) { mutableStateOf(existing?.keywordWhitelist.orEmpty()) }
+        var blacklist by remember(app.packageName) { mutableStateOf(existing?.keywordBlacklist.orEmpty()) }
         AlertDialog(
             onDismissRequest = { editingApp = null },
-            title = { Text("Keyword Filters: $label") },
+            title = { Text("Keyword Filters: ${app.label}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -200,7 +216,7 @@ fun NotificationsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.toggleAppNotification(pkg, label, existing?.enabled ?: true, whitelist, blacklist)
+                    vm.toggleAppNotification(app.packageName, app.label, existing?.enabled ?: true, whitelist, blacklist)
                     editingApp = null
                 }) { Text("Save") }
             },

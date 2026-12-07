@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.libremoy.companion.data.local.dao.HealthDao
+import dev.libremoy.companion.data.local.entity.VoiceRecordingEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -92,6 +93,32 @@ class DataExportManager @Inject constructor(
         }
         file.writeText(root.toString(2))
         shareFileIntent(file, "application/json")
+    }
+
+    suspend fun exportRecordingMarkdownAndShare(rec: VoiceRecordingEntity): Intent = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeName = rec.title.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40).ifBlank { "recording_${rec.id}" }
+        val file = File(dir, "$safeName.md")
+        val md = buildString {
+            appendLine("# ${rec.title}")
+            appendLine()
+            appendLine("- **Duration:** %02d:%02d".format(rec.durationSec / 60, rec.durationSec % 60))
+            if (rec.watchSummary.isNotBlank()) {
+                appendLine("- **Summary:** ${rec.watchSummary}")
+            }
+            appendLine()
+            if (rec.studyNotes.isNotBlank()) {
+                appendLine("## Study Notes")
+                appendLine(rec.studyNotes)
+                appendLine()
+            }
+            if (rec.transcript.isNotBlank()) {
+                appendLine("## Transcript")
+                appendLine(rec.transcript)
+            }
+        }
+        file.writeText(md)
+        shareFileIntent(file, "text/markdown")
     }
 
     private fun shareFileIntent(file: File, mimeType: String): Intent {

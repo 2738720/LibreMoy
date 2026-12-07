@@ -3,6 +3,8 @@ package dev.libremoy.companion.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,23 +12,26 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,12 +39,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import dev.libremoy.companion.ble.BleConnectionState
+import dev.libremoy.companion.service.AudioCaptureMode
 import dev.libremoy.companion.viewmodel.MainViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun DashboardScreen(
+    vm: MainViewModel,
+    onOpenRecordings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val connState by vm.bleManager.connectionState.collectAsState()
     val battery by vm.bleManager.batteryPercent.collectAsState()
     val rssi by vm.bleManager.rssi.collectAsState()
@@ -56,12 +70,45 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val spo2Hist by vm.recentSpO2.collectAsState()
     val bpHist by vm.recentBp.collectAsState()
     val tempHist by vm.recentTemp.collectAsState()
-    val workouts by vm.recentWorkouts.collectAsState()
     val batteryLogs by vm.batteryLogs.collectAsState()
-    val restTimerSec by vm.restTimerRemainingSec.collectAsState()
+    val recordings by vm.voiceRecordings.collectAsState()
+    val pins by vm.locationPins.collectAsState()
+    val restTimer by vm.restTimerManager.state.collectAsState()
+    val audioState by vm.audioManager.state.collectAsState()
+    val showUnsupported by vm.prefs.showUnsupportedSensorsFlow.collectAsState()
+    val stepGoal by vm.prefs.dailyStepGoalFlow.collectAsState()
+    val readinessInsight by vm.readinessInsight.collectAsState()
 
     var timeframeIdx by remember { mutableIntStateOf(0) } // 0=Day, 1=Week, 2=Month
     val timeframes = listOf("Day", "Week", "Month")
+    var showCustomRestDialog by remember { mutableStateOf(false) }
+    var showGoalDialog by remember { mutableStateOf(false) }
+
+    val daysLimit = when (timeframeIdx) {
+        0 -> 1
+        1 -> 7
+        else -> 30
+    }
+    val stepSlice = stepsHist.take(daysLimit)
+    val todaySteps = maxOf(liveSteps.steps, stepsHist.firstOrNull()?.steps ?: 0)
+    val totalSteps = if (timeframeIdx == 0) todaySteps else stepSlice.sumOf { it.steps }
+    val totalKcal = if (timeframeIdx == 0) maxOf(liveSteps.calories, stepsHist.firstOrNull()?.calories ?: 0) else stepSlice.sumOf { it.calories }
+    val totalDist = if (timeframeIdx == 0) maxOf(liveSteps.distanceMeters, stepsHist.firstOrNull()?.distanceMeters ?: 0) else stepSlice.sumOf { it.distanceMeters }
+
+    // Computed HR stats
+    val nowMs = System.currentTimeMillis()
+    val hrWindowMs = daysLimit * 86_400_000L
+    val hrWindowSamples = hrHist.filter { nowMs - it.timestampMs <= hrWindowMs }.map { it.bpm }
+    val currentHr = liveHr ?: hrHist.firstOrNull()?.bpm
+    val restingHr = hrWindowSamples.sorted().let { sorted ->
+        if (sorted.isEmpty()) null else sorted.take(maxOf(1, sorted.size / 5)).average().toInt()
+    }
+    val peakHr = hrWindowSamples.maxOrNull()
+
+    // Computed Sleep & Readiness
+    val latestSleepMin = liveSleep?.totalMinutes ?: sleepHist.firstOrNull()?.totalMinutes ?: 0
+    val latestDeepMin = liveSleep?.deepMinutes ?: sleepHist.firstOrNull()?.deepMinutes ?: 0
+    val readinessScore = computeReadinessScore(latestSleepMin, latestDeepMin, restingHr, todaySteps, stepGoal)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -81,38 +128,55 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = vm.prefs.pairedName ?: "No Watch Paired",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        val statusDesc = when (connState) {
-                            BleConnectionState.READY -> buildString {
+                        Text(vm.prefs.pairedName ?: "No Watch Paired", style = MaterialTheme.typography.titleMedium)
+                        val statusDesc = when {
+                            audioState.mode != AudioCaptureMode.IDLE -> audioState.statusText
+                            connState == BleConnectionState.READY -> buildString {
                                 append("Connected")
                                 if (caps.firmwareVersion.isNotBlank()) append(" | ${caps.firmwareVersion}")
                                 rssi?.let { append(" | ${it} dBm") }
                             }
-                            BleConnectionState.CONNECTING, BleConnectionState.DISCOVERING_SERVICES -> "Connecting..."
-                            BleConnectionState.SCANNING -> "Scanning..."
-                            BleConnectionState.DISCONNECTED -> vm.prefs.pairedMac ?: "Open Watch tab to pair"
+                            connState == BleConnectionState.CONNECTING || connState == BleConnectionState.DISCOVERING_SERVICES -> "Connecting..."
+                            connState == BleConnectionState.SCANNING -> "Scanning..."
+                            else -> vm.prefs.pairedMac ?: "Open Watch tab to pair"
                         }
-                        Text(
-                            text = statusDesc,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(statusDesc, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     battery?.let { pct ->
-                        Text(
-                            text = "$pct%",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Text("$pct%", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         }
 
-        // Gym Rest Timer Quick Bar
+        // Voice Recordings & AI Notes Quick Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Voice Recordings & AI Notes", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${recordings.size} saved  |  ${if (audioState.mode == AudioCaptureMode.LECTURE_RECORDING) audioState.statusText else "Lecture Mode ready"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(onClick = onOpenRecordings) {
+                        Text("Open")
+                    }
+                }
+            }
+        }
+
+        // Gym Rest Timer Upgrade
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -126,34 +190,41 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Gym Rest Timer", style = MaterialTheme.typography.titleMedium)
-                        restTimerSec?.let { rem ->
+                        if (restTimer.isActive) {
                             Text(
-                                text = "%d:%02d".format(rem / 60, rem % 60),
+                                text = "%d:%02d".format(restTimer.remainingSeconds / 60, restTimer.remainingSeconds % 60),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
+                    if (restTimer.isActive && restTimer.totalSeconds > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { restTimer.remainingSeconds.toFloat() / restTimer.totalSeconds },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(60, 90, 120).forEach { sec ->
-                            AssistChip(
-                                onClick = { vm.startRestTimer(sec) },
-                                label = { Text("${sec}s") }
-                            )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(30, 60, 90, 120, 180).forEach { sec ->
+                            AssistChip(onClick = { vm.restTimerManager.start(sec) }, label = { Text("${sec}s") })
                         }
-                        if (restTimerSec != null) {
+                        AssistChip(onClick = { showCustomRestDialog = true }, label = { Text("Custom") })
+                        if (restTimer.isActive) {
                             AssistChip(
-                                onClick = { vm.cancelRestTimer() },
-                                label = { Text("Cancel") }
+                                onClick = { vm.restTimerManager.togglePause() },
+                                label = { Text(if (restTimer.isPaused) "Resume" else "Pause") }
                             )
+                            AssistChip(onClick = { vm.restTimerManager.reset() }, label = { Text("Reset") })
+                            AssistChip(onClick = { vm.restTimerManager.cancel() }, label = { Text("Cancel") })
                         }
                     }
                 }
             }
         }
 
-        // Timeframe Selector
+        // Day / Week / Month Selector
         item {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 timeframes.forEachIndexed { idx, label ->
@@ -161,36 +232,16 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                         selected = timeframeIdx == idx,
                         onClick = { timeframeIdx = idx },
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = timeframes.size)
-                    ) {
-                        Text(label)
-                    }
+                    ) { Text(label) }
                 }
             }
         }
 
-        // Hero Steps Card + Chart
+        // Step Goal Progress & Bar Chart
         item {
-            val daysLimit = when (timeframeIdx) {
-                0 -> 1
-                1 -> 7
-                else -> 30
-            }
-            val slice = stepsHist.take(daysLimit)
-            val totalSteps = if (timeframeIdx == 0) {
-                maxOf(liveSteps.steps, slice.firstOrNull()?.steps ?: 0)
-            } else {
-                slice.sumOf { it.steps }
-            }
-            val totalKcal = if (timeframeIdx == 0) {
-                maxOf(liveSteps.calories, slice.firstOrNull()?.calories ?: 0)
-            } else {
-                slice.sumOf { it.calories }
-            }
-            val totalDist = if (timeframeIdx == 0) {
-                maxOf(liveSteps.distanceMeters, slice.firstOrNull()?.distanceMeters ?: 0)
-            } else {
-                slice.sumOf { it.distanceMeters }
-            }
+            val activeMin = totalSteps / 100
+            val streakDays = computeStepStreak(stepsHist.map { it.steps }, stepGoal)
+            val goalPct = (todaySteps.toFloat() / stepGoal.coerceAtLeast(1)).coerceIn(0f, 1f)
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -198,19 +249,30 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Steps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Steps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { showGoalDialog = true }) {
+                            Text("Goal: $stepGoal")
+                        }
+                    }
                     Text(totalSteps.toString(), style = MaterialTheme.typography.displaySmall)
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(progress = { goalPct }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "$totalKcal kcal  |  ${"%.2f".format(totalDist / 1000.0)} km",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "$totalKcal kcal  |  ${"%.2f".format(totalDist / 1000.0)} km  |  ~${activeMin}m active  |  ${streakDays}d streak",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (slice.size > 1) {
+                    if (stepSlice.size > 1) {
                         Spacer(Modifier.height(12.dp))
-                        val values = slice.reversed().map { it.steps.toFloat() }
+                        val values = stepSlice.reversed().map { it.steps.toFloat() }
                         val barColor = MaterialTheme.colorScheme.primary
-                        Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
+                        Canvas(modifier = Modifier.fillMaxWidth().height(76.dp)) {
                             val maxVal = (values.maxOrNull() ?: 1f).coerceAtLeast(1f)
                             val slotW = size.width / values.size
                             val barW = (slotW * 0.6f).coerceAtLeast(4f)
@@ -229,50 +291,93 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        // Vitals Grid (Heart Rate, SpO2, Blood Pressure, Body Temp)
+        // Heart Rate Zones, Resting HR & Line Chart
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricTile(
-                    title = "Heart Rate",
-                    value = (liveHr ?: hrHist.firstOrNull()?.bpm)?.let { "$it bpm" } ?: "--",
-                    actionLabel = "Measure",
-                    enabled = connState == BleConnectionState.READY,
-                    onAction = { vm.measureHeartRate() },
-                    modifier = Modifier.weight(1f)
-                )
-                MetricTile(
-                    title = "SpO2",
-                    value = (liveSpO2 ?: spo2Hist.firstOrNull()?.percent)?.let { "$it%" }
-                        ?: if (!caps.supportsSpO2) "N/A" else "--",
-                    actionLabel = "Measure",
-                    enabled = connState == BleConnectionState.READY && caps.supportsSpO2,
-                    onAction = { vm.measureSpO2() },
-                    modifier = Modifier.weight(1f)
-                )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Heart Rate & Zones", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = currentHr?.let { "$it bpm (${hrZoneLabel(it)})" } ?: "No samples yet",
+                                style = MaterialTheme.typography.displaySmall
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.measureHeartRate() },
+                            enabled = connState == BleConnectionState.READY
+                        ) { Text("Measure") }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Resting: ${restingHr?.let { "$it bpm" } ?: "--"}  |  Peak: ${peakHr?.let { "$it bpm" } ?: "--"}  |  Samples: ${hrWindowSamples.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (hrWindowSamples.size >= 2) {
+                        Spacer(Modifier.height(12.dp))
+                        val points = hrWindowSamples.take(40).reversed().map { it.toFloat() }
+                        val lineColor = MaterialTheme.colorScheme.primary
+                        Canvas(modifier = Modifier.fillMaxWidth().height(72.dp)) {
+                            val minV = (points.minOrNull() ?: 40f) - 5f
+                            val maxV = ((points.maxOrNull() ?: 120f) + 5f).coerceAtLeast(minV + 10f)
+                            val path = Path()
+                            points.forEachIndexed { idx, v ->
+                                val x = if (points.size == 1) 0f else (idx.toFloat() / (points.size - 1)) * size.width
+                                val y = size.height - ((v - minV) / (maxV - minV)) * size.height
+                                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, color = lineColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
+                        }
+                    }
+                }
             }
         }
 
+        // Readiness / Recovery Score + Optional Gemini Insight
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val bpVal = liveBp ?: bpHist.firstOrNull()?.let { it.systolic to it.diastolic }
-                MetricTile(
-                    title = "Blood Pressure",
-                    value = bpVal?.let { "${it.first}/${it.second}" }
-                        ?: if (!caps.supportsBloodPressure) "N/A" else "--",
-                    actionLabel = "Measure",
-                    enabled = connState == BleConnectionState.READY && caps.supportsBloodPressure,
-                    onAction = { vm.measureBp() },
-                    modifier = Modifier.weight(1f)
-                )
-                val tempVal = tempHist.firstOrNull()?.celsius
-                MetricTile(
-                    title = "Body Temp",
-                    value = tempVal?.let { "%.1f C".format(it) } ?: "--",
-                    actionLabel = null,
-                    enabled = false,
-                    onAction = {},
-                    modifier = Modifier.weight(1f)
-                )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Readiness / Recovery", style = MaterialTheme.typography.titleMedium)
+                            Text("$readinessScore / 100", style = MaterialTheme.typography.displaySmall)
+                        }
+                        if (vm.prefs.geminiApiKey.isNotBlank()) {
+                            FilledTonalButton(onClick = {
+                                vm.refreshReadinessInsight(readinessScore, latestSleepMin, restingHr, todaySteps)
+                            }) { Text("AI Insight") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(progress = { readinessScore / 100f }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Computed locally from sleep duration/depth, resting HR, and step load.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    readinessInsight?.let { insight ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(insight, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         }
 
@@ -307,7 +412,21 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        // Battery Analytics & Workouts
+        // Optional Unsupported Sensors (hidden unless toggled in Settings)
+        if (showUnsupported) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val spo2Val = (liveSpO2 ?: spo2Hist.firstOrNull()?.percent)?.let { "$it%" } ?: "N/A"
+                    val bpVal = (liveBp ?: bpHist.firstOrNull()?.let { it.systolic to it.diastolic })?.let { "${it.first}/${it.second}" } ?: "N/A"
+                    val tempVal = tempHist.firstOrNull()?.celsius?.let { "%.1f C".format(it) } ?: "N/A"
+                    SmallSensorCard("SpO2", spo2Val, Modifier.weight(1f))
+                    SmallSensorCard("Blood Pressure", bpVal, Modifier.weight(1f))
+                    SmallSensorCard("Body Temp", tempVal, Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Battery Analytics & Location Pins
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -317,50 +436,103 @@ fun DashboardScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Battery Analytics", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
-                    val estText = estimateBatteryDays(battery, batteryLogs.map { it.timestampMs to it.percent })
-                    Text(estText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "Workouts logged: ${workouts.size}",
-                        style = MaterialTheme.typography.labelMedium,
+                        estimateBatteryDays(battery, batteryLogs.map { it.timestampMs to it.percent }),
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (pins.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Saved Location Pins (${pins.size})", style = MaterialTheme.typography.labelMedium)
+                        pins.take(3).forEach { pin ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "%.4f, %.4f (%s)".format(pin.latitude, pin.longitude, pin.note),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { vm.deleteLocationPin(pin.id) }) { Text("Del") }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+
+    if (showCustomRestDialog) {
+        var secInput by remember { mutableStateOf(vm.prefs.defaultRestTimerSec.toString()) }
+        AlertDialog(
+            onDismissRequest = { showCustomRestDialog = false },
+            title = { Text("Custom Rest Timer (sec)") },
+            text = { OutlinedTextField(value = secInput, onValueChange = { secInput = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    secInput.toIntOrNull()?.let { vm.restTimerManager.start(it) }
+                    showCustomRestDialog = false
+                }) { Text("Start") }
+            },
+            dismissButton = { TextButton(onClick = { showCustomRestDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showGoalDialog) {
+        var goalInput by remember { mutableStateOf(stepGoal.toString()) }
+        AlertDialog(
+            onDismissRequest = { showGoalDialog = false },
+            title = { Text("Daily Step Goal") },
+            text = { OutlinedTextField(value = goalInput, onValueChange = { goalInput = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    goalInput.toIntOrNull()?.let { vm.prefs.dailyStepGoal = it }
+                    showGoalDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showGoalDialog = false }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
-private fun MetricTile(
-    title: String,
-    value: String,
-    actionLabel: String?,
-    enabled: Boolean,
-    onAction: () -> Unit,
-    modifier: Modifier = Modifier
-) {
+private fun SmallSensorCard(title: String, value: String, modifier: Modifier = Modifier) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
             Text(value, style = MaterialTheme.typography.titleMedium)
-            if (actionLabel != null) {
-                Spacer(Modifier.height(8.dp))
-                FilledTonalButton(
-                    onClick = onAction,
-                    enabled = enabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(actionLabel, style = MaterialTheme.typography.labelMedium)
-                }
-            }
         }
     }
+}
+
+private fun hrZoneLabel(bpm: Int): String = when {
+    bpm < 95 -> "Rest"
+    bpm < 115 -> "Warm-up"
+    bpm < 135 -> "Fat Burn"
+    bpm < 155 -> "Cardio"
+    else -> "Peak"
+}
+
+private fun computeStepStreak(recentSteps: List<Int>, goal: Int): Int {
+    var streak = 0
+    for (s in recentSteps) {
+        if (s >= goal) streak++ else break
+    }
+    return streak
+}
+
+private fun computeReadinessScore(sleepMin: Int, deepMin: Int, restingHr: Int?, steps: Int, goal: Int): Int {
+    val sleepScore = ((sleepMin / 480f) * 45f).coerceIn(10f, 45f) + ((deepMin / 120f) * 15f).coerceIn(0f, 15f)
+    val hrScore = if (restingHr == null) 20f else (30f - ((restingHr - 55).coerceAtLeast(0) * 0.5f)).coerceIn(10f, 30f)
+    val loadScore = ((steps.toFloat() / goal.coerceAtLeast(1)) * 10f).coerceIn(2f, 10f)
+    return (sleepScore + hrScore + loadScore).toInt().coerceIn(0, 100)
 }
 
 private fun estimateBatteryDays(currentPct: Int?, logs: List<Pair<Long, Int>>): String {

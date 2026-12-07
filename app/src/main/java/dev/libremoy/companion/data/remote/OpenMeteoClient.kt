@@ -1,19 +1,64 @@
 package dev.libremoy.companion.data.remote
 
 import dev.libremoy.companion.ble.protocol.WeatherPayload
+import dev.libremoy.companion.data.prefs.AppPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
+data class GeocodingCity(
+    val name: String,
+    val admin1: String,
+    val countryCode: String,
+    val latitude: Double,
+    val longitude: Double
+) {
+    val displayLabel: String
+        get() = listOf(name, admin1, countryCode).filter { it.isNotBlank() }.joinToString(", ")
+}
+
 @Singleton
 class OpenMeteoClient @Inject constructor(
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    private val prefs: AppPreferences
 ) {
+    suspend fun searchCities(query: String): List<GeocodingCity> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+        runCatching {
+            val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=6&language=en&format=json"
+            val req = Request.Builder().url(url).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                val body = resp.body?.string() ?: return@withContext emptyList()
+                val json = JSONObject(body)
+                val results = json.optJSONArray("results") ?: return@withContext emptyList()
+                buildList {
+                    for (i in 0 until results.length()) {
+                        val obj = results.getJSONObject(i)
+                        add(
+                            GeocodingCity(
+                                name = obj.optString("name"),
+                                admin1 = obj.optString("admin1"),
+                                countryCode = obj.optString("country_code"),
+                                latitude = obj.optDouble("latitude"),
+                                longitude = obj.optDouble("longitude")
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun fetchWeather(city: String, lat: Double, lon: Double): WeatherPayload? = withContext(Dispatchers.IO) {
         runCatching {
             val url = "https://api.open-meteo.com/v1/forecast" +
@@ -51,6 +96,9 @@ class OpenMeteoClient @Inject constructor(
                     )
                 }
 
+                prefs.lastWeatherTempC = tempC
+                prefs.lastWeatherDisplay = "${prefs.weatherRegionLabel}: ${tempC}°C (${wmoLabel(wmo)})"
+
                 WeatherPayload(
                     city = city,
                     tempC = tempC,
@@ -73,13 +121,24 @@ class OpenMeteoClient @Inject constructor(
     }
 
     private fun wmoToMoYoungCode(wmo: Int): Int = when (wmo) {
-        0 -> 0 // Sunny
-        1, 2 -> 1 // Partly cloudy
-        3 -> 2 // Overcast
-        45, 48 -> 6 // Fog
-        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> 3 // Rain
-        71, 73, 75, 77, 85, 86 -> 5 // Snow
-        95, 96, 99 -> 4 // Thunderstorm
+        0 -> 0
+        1, 2 -> 1
+        3 -> 2
+        45, 48 -> 6
+        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> 3
+        71, 73, 75, 77, 85, 86 -> 5
+        95, 96, 99 -> 4
         else -> 1
+    }
+
+    private fun wmoLabel(wmo: Int): String = when (wmo) {
+        0 -> "Clear"
+        1, 2 -> "Partly Cloudy"
+        3 -> "Overcast"
+        45, 48 -> "Fog"
+        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> "Rain"
+        71, 73, 75, 77, 85, 86 -> "Snow"
+        95, 96, 99 -> "Thunderstorm"
+        else -> "Cloudy"
     }
 }

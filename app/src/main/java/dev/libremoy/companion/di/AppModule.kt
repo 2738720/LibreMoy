@@ -21,6 +21,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): LibreMoyDatabase =
         Room.databaseBuilder(context, LibreMoyDatabase::class.java, "libremoy.db")
+            .addMigrations(LibreMoyDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 

@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.libremoy.companion.ui.screens.DashboardScreen
 import dev.libremoy.companion.ui.screens.NotificationsScreen
 import dev.libremoy.companion.ui.screens.SettingsScreen
+import dev.libremoy.companion.ui.screens.VoiceRecordingsScreen
 import dev.libremoy.companion.ui.screens.WatchScreen
 import dev.libremoy.companion.ui.theme.LibreMoyTheme
 import dev.libremoy.companion.viewmodel.MainViewModel
@@ -79,6 +81,15 @@ private fun LibreMoyRoot(vm: MainViewModel = hiltViewModel()) {
         NavTab("Settings", Icons.Outlined.Settings)
     )
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showingRecordings by rememberSaveable { mutableStateOf(false) }
+
+    if (showingRecordings) {
+        VoiceRecordingsScreen(
+            vm = vm,
+            onBack = { showingRecordings = false }
+        )
+        return
+    }
 
     Scaffold(
         bottomBar = {
@@ -96,10 +107,10 @@ private fun LibreMoyRoot(vm: MainViewModel = hiltViewModel()) {
     ) { innerPadding ->
         val mod = Modifier.padding(innerPadding)
         when (selectedTab) {
-            0 -> DashboardScreen(vm, mod)
-            1 -> WatchScreen(vm, mod)
+            0 -> DashboardScreen(vm, onOpenRecordings = { showingRecordings = true }, modifier = mod)
+            1 -> WatchScreen(vm, onOpenRecordings = { showingRecordings = true }, modifier = mod)
             2 -> NotificationsScreen(vm, mod)
-            3 -> SettingsScreen(vm, mod)
+            3 -> SettingsScreen(vm, onOpenRecordings = { showingRecordings = true }, modifier = mod)
         }
     }
 }
